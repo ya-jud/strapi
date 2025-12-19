@@ -171,6 +171,11 @@ const Fields = ({ attributes, fieldSizes, components, metadatas = {} }: FieldsPr
   const [activeDragItem, setActiveDragItem] = React.useState<Container['children'][number] | null>(
     null
   );
+  // Use a ref to track the current containers state to avoid stale closures
+  const containersRef = React.useRef(containers);
+  React.useEffect(() => {
+    containersRef.current = containers;
+  }, [containers]);
 
   /**
    * Finds either the parent container id or the child id within a container
@@ -415,11 +420,27 @@ const Fields = ({ attributes, fieldSizes, components, metadatas = {} }: FieldsPr
         const { active, over } = event;
         const { id } = active;
         const overId = over?.id;
-        const containersAsDictionary = getContainersAsDictionary();
+
+        // If there's no drop target, reset and return
+        if (!overId) {
+          setActiveDragItem(null);
+          // Reset containers to layout state to undo any visual changes from onDragOver
+          const resetContainers = createDragAndDropContainersFromLayout(layout);
+          setContainers(resetContainers);
+          return;
+        }
+
+        // Use the ref to get the current containers state (which was updated in onDragOver)
+        // This avoids stale closure issues
+        const currentContainers = containersRef.current;
+        const containersAsDictionary = Object.fromEntries(
+          currentContainers.map((container) => [container.dndId, container])
+        );
         const activeContainer = findContainer(id, containersAsDictionary);
-        const overContainer = findContainer(overId!, containersAsDictionary);
+        const overContainer = findContainer(overId, containersAsDictionary);
 
         if (!activeContainer || !overContainer) {
+          setActiveDragItem(null);
           return;
         }
 
@@ -430,22 +451,31 @@ const Fields = ({ attributes, fieldSizes, components, metadatas = {} }: FieldsPr
           (children) => children.dndId === overId
         );
 
-        const movedContainerItems = produce(containersAsDictionary, (draft) => {
-          if (activeIndex !== overIndex && activeContainer === overContainer) {
+        // Use the current containers state directly since onDragOver already updated it
+        // We just need to handle the case where items are swapped within the same container
+        const movedContainerItems = produce(currentContainers, (draft) => {
+          if (activeIndex !== -1 && overIndex !== -1 && activeContainer === overContainer) {
             // Move items around inside their own container
-            draft[activeContainer].children = arraySwap(
-              draft[activeContainer].children,
-              activeIndex,
-              overIndex
-            );
+            if (activeIndex !== overIndex) {
+              const containerIndex = draft.findIndex((c) => c.dndId === activeContainer);
+              if (containerIndex !== -1) {
+                draft[containerIndex].children = arraySwap(
+                  draft[containerIndex].children,
+                  activeIndex,
+                  overIndex
+                );
+              }
+            }
           }
+          // If items were moved between containers, onDragOver already updated the state
+          // so we don't need to do anything here
         });
 
         // Remove properties the server does not expect before updating the form
         const updatedContainers = Object.values(movedContainerItems);
         const updatedContainersWithSpacers = createContainersWithSpacers(
           updatedContainers
-        ) as typeof containers;
+        ) as typeof currentContainers;
         const updatedLayout = updatedContainersWithSpacers.map(
           ({ dndId: _dndId, children, ...container }) => ({
             ...container,
